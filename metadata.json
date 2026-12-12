@@ -1,0 +1,8 @@
+{
+  "name": "EZAN VAKTİ",
+  "description": "Türkiye'nin 81 ili ve tüm ilçeleri için otomatik ezan sistemli Kotlin Android uygulaması ve APK derleme paketi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
