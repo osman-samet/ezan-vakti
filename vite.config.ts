@@ -12,7 +12,14 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'audio/*.mp3'],
+        includeAssets: [
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'sw-notifications.js',
+          'audio/*.mp3',
+          'assets/aistudio/*.mp3',
+        ],
         manifest: {
           id: '/',
           name: 'EZAN VAKTİ',
@@ -46,6 +53,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          importScripts: ['/sw-notifications.js'],
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,mp3,woff,woff2}'],
           runtimeCaching: [
             {

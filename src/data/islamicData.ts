@@ -36,6 +36,7 @@ export const PRAYER_META: Array<{ key: PrayerKey; label: string; hasAlarm: boole
 ];
 
 export const ADHAN_SOUNDS = [
+  { id: 'gercek_ezan', title: 'Gerçek Ezan Kaydı (Varsayılan)', src: '/assets/aistudio/baab3a1b17ef_edd0dea1.mp3' },
   { id: 'klasik', title: 'İstanbul Hicaz Makamı', src: '/audio/ezan_klasik.mp3' },
   { id: 'sabah', title: 'Sabah Saba Makamı', src: '/audio/ezan_sabah.mp3' },
   { id: 'mekke', title: 'Mekke Rast Esintisi', src: '/audio/ezan_mekke.mp3' },

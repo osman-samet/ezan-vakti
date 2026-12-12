@@ -38,6 +38,12 @@ import {
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
+  clearCustomAudioFile,
+  loadCustomAudioFile,
+  saveCustomAudioFile,
+} from './utils/audioStorage';
+import {
+  closeAdhanNotifications,
   getNotificationStatus,
   PhoneNotificationStatus,
   requestNotificationPermission,
@@ -48,7 +54,7 @@ const STORAGE_KEYS = {
   LOCATION: 'ezan_vakti_location_v1',
   CACHE: 'ezan_vakti_times_cache_v1',
   ALARMS: 'ezan_vakti_alarms_v1',
-  SOUND: 'ezan_vakti_sound_v1',
+  SOUND: 'ezan_vakti_sound_v2',
   TASBIH: 'ezan_vakti_tasbih_v1',
   LAST_PLAYED: 'ezan_vakti_last_played_v1',
 };
@@ -134,11 +140,11 @@ export default function App() {
   const [soundId, setSoundId] = useState<string>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.SOUND);
-      if (saved) return JSON.parse(saved).soundId || 'klasik';
+      if (saved) return JSON.parse(saved).soundId || 'gercek_ezan';
     } catch {
       // ignore
     }
-    return 'klasik';
+    return 'gercek_ezan';
   });
   const [volume, setVolume] = useState<number>(() => {
     try {
@@ -223,10 +229,14 @@ export default function App() {
       audioRef.current.currentTime = 0;
     }
     setPlayingTitle(null);
+    void closeAdhanNotifications();
   };
 
   const playAdhanAudio = (label: string) => {
-    stopAdhanAudio();
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
     const chosenSrc =
       soundId === 'custom' && customAudioUrl
         ? customAudioUrl
@@ -234,24 +244,89 @@ export default function App() {
 
     const audio = new Audio(chosenSrc);
     audio.volume = volume;
-    audio.onended = () => setPlayingTitle(null);
-    audio.onerror = () => setPlayingTitle(null);
+    audio.onended = () => {
+      setPlayingTitle(null);
+      void closeAdhanNotifications();
+    };
+    audio.onerror = () => {
+      setPlayingTitle(null);
+      setStatusMessage('Seçilen ses dosyası bu tarayıcıda açılamadı. Lütfen MP3 veya M4A dosyası seçin.');
+      void closeAdhanNotifications();
+    };
     audioRef.current = audio;
 
     audio
       .play()
       .then(() => {
         setPlayingTitle(label);
+        if ('mediaSession' in navigator) {
+          try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: label,
+              artist: 'EZAN VAKTİ',
+              album: `${selectedProvince.name} · ${selectedDistrict}`,
+            });
+            navigator.mediaSession.setActionHandler('pause', stopAdhanAudio);
+            navigator.mediaSession.setActionHandler('stop', stopAdhanAudio);
+          } catch {
+            // ignore unsupported mediaSession actions
+          }
+        }
       })
       .catch(() => {
         setPlayingTitle(null);
       });
   };
 
+  // Load permanently saved custom MP3 from IndexedDB on startup
   useEffect(() => {
+    let activeUrl: string | null = null;
+    void loadCustomAudioFile().then((stored) => {
+      if (stored) {
+        activeUrl = URL.createObjectURL(stored.blob);
+        setCustomAudioUrl(activeUrl);
+        setCustomAudioName(stored.name);
+      }
+    });
     return () => {
+      if (activeUrl) URL.revokeObjectURL(activeUrl);
       if (audioRef.current) audioRef.current.pause();
     };
+  }, []);
+
+  // Listen for "Ezanı Kapat" clicks from phone notification shade (SW postMessage + BroadcastChannel)
+  useEffect(() => {
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'STOP_ADHAN') {
+        stopAdhanAudio();
+      }
+    };
+
+    const onWindowStop = () => stopAdhanAudio();
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+    window.addEventListener('ezan-stop-requested', onWindowStop);
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel('ezan-vakti-control');
+      channel.onmessage = (event) => {
+        if (event.data && event.data.type === 'STOP_ADHAN') {
+          stopAdhanAudio();
+        }
+      };
+    }
+
+    return () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+      window.removeEventListener('ezan-stop-requested', onWindowStop);
+      if (channel) channel.close();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Fetch AlAdhan prayer times (method=13 Diyanet)
@@ -517,21 +592,26 @@ export default function App() {
   };
 
   const handleTestNotificationAndAdhan = async () => {
-    if (notifStatus !== 'granted') {
-      const res = await requestNotificationPermission();
-      setNotifStatus(res);
-    } else {
-      await sendPhoneNotification(
-        `Ezan Bildirimi Testi · ${clockText.slice(0, 5)}`,
-        `${selectedProvince.name} · ${selectedDistrict} için bildirimler sorunsuz çalışıyor.`,
-        `ezan-test-${Date.now()}`
-      );
-    }
-
     if (playingTitle) {
       stopAdhanAudio();
-    } else {
-      playAdhanAudio('Ezan Sesi Testi');
+      return;
+    }
+
+    let currentPerm = notifStatus;
+    if (currentPerm !== 'granted') {
+      currentPerm = await requestNotificationPermission();
+      setNotifStatus(currentPerm);
+    }
+
+    playAdhanAudio('Ezan Sesi Testi');
+
+    if (currentPerm === 'granted') {
+      await sendPhoneNotification(
+        `Ezan Okunuyor · ${clockText.slice(0, 5)}`,
+        `${selectedProvince.name} (${selectedDistrict}) — Kapatmak için bildirimdeki Ezanı Kapat'a basın.`,
+        `ezan-test-${Date.now()}`,
+        true
+      );
     }
   };
 
@@ -545,16 +625,35 @@ export default function App() {
     }));
   };
 
-  const handleCustomAudioUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleCustomAudioUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     if (customAudioUrl) {
       URL.revokeObjectURL(customAudioUrl);
+    }
+    try {
+      await saveCustomAudioFile(file);
+    } catch {
+      // Fallback to in-memory URL if IndexedDB unavailable
     }
     const url = URL.createObjectURL(file);
     setCustomAudioUrl(url);
     setCustomAudioName(file.name);
     setSoundId('custom');
+    setStatusMessage(null);
+  };
+
+  const handleRemoveCustomAudio = async () => {
+    if (customAudioUrl) {
+      URL.revokeObjectURL(customAudioUrl);
+    }
+    setCustomAudioUrl(null);
+    setCustomAudioName('');
+    if (soundId === 'custom') {
+      setSoundId('gercek_ezan');
+    }
+    await clearCustomAudioFile();
   };
 
   return (
@@ -630,7 +729,7 @@ export default function App() {
               className="inline-flex min-h-[48px] shrink-0 items-center gap-2 rounded-xl bg-[#FAF8F3] px-5 py-2.5 text-base font-bold text-[#991B1B] transition active:scale-95"
             >
               <Square className="h-4 w-4 fill-current" />
-              Ezanı Durdur
+              Ezanı Kapat
             </button>
           </div>
         )}
@@ -1063,10 +1162,10 @@ export default function App() {
                   <h2 className="text-xl font-bold text-[#FAF8F3]">Telefon Bildirimleri</h2>
                   <p className="text-sm text-[#B7CFC6]">
                     {notifStatus === 'granted'
-                      ? 'Bildirim izni açık · Vakit geldiğinde telefonunuza bildirim gönderilir.'
+                      ? 'Bildirim izni açık · Ezan çalarken bildirim üzerinden tek tuşla Ezanı Kapat yapabilirsiniz.'
                       : notifStatus === 'denied'
                         ? 'Bildirim izni tarayıcıdan engellenmiş. Tarayıcı ayarlarından açabilirsiniz.'
-                        : 'Namaz vakti geldiğinde telefonunuzda bildirim görmek için izin verin.'}
+                        : 'Namaz vakti geldiğinde bildirim almak ve bildirimden ezanı kapatmak için izin verin.'}
                   </p>
                 </div>
                 {notifStatus === 'granted' && (
@@ -1095,11 +1194,11 @@ export default function App() {
                 >
                   {playingTitle ? (
                     <>
-                      <Square className="h-5 w-5 fill-current" /> Test Sesini Durdur
+                      <Square className="h-5 w-5 fill-current" /> Ezanı Kapat
                     </>
                   ) : (
                     <>
-                      <Play className="h-5 w-5" /> Bildirim ve Ezanı Test Et
+                      <Play className="h-5 w-5" /> Ezan Çal ve Bildirimden Kapat
                     </>
                   )}
                 </button>
@@ -1140,26 +1239,40 @@ export default function App() {
                   </button>
                 ))}
 
-                <label
-                  className={`flex min-h-[52px] w-full cursor-pointer items-center justify-between rounded-xl border px-4 py-3 text-base transition ${
-                    soundId === 'custom'
-                      ? 'border-[#D4AF37] bg-[#124637] font-bold text-[#F3E5AB]'
-                      : 'border-[#216651] bg-[#06231B] text-[#FAF8F3]'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 truncate">
-                    <Upload className="h-5 w-5 shrink-0 text-[#D4AF37]" />
-                    <span className="truncate">
-                      {customAudioName || 'Telefondan Kendi MP3 Sesini Seç'}
+                <div className="flex items-center gap-2">
+                  <label
+                    className={`flex min-h-[52px] flex-1 cursor-pointer items-center justify-between rounded-xl border px-4 py-3 text-base transition ${
+                      soundId === 'custom'
+                        ? 'border-[#D4AF37] bg-[#124637] font-bold text-[#F3E5AB]'
+                        : 'border-[#216651] bg-[#06231B] text-[#FAF8F3]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 truncate">
+                      <Upload className="h-5 w-5 shrink-0 text-[#D4AF37]" />
+                      <span className="truncate">
+                        {customAudioName
+                          ? `Kayıtlı Ezan: ${customAudioName}`
+                          : 'Telefondan Ezan Sesi Ekle (MP3)'}
+                      </span>
                     </span>
-                  </span>
-                  <input
-                    type="file"
-                    accept="audio/*"
-                    onChange={handleCustomAudioUpload}
-                    className="hidden"
-                  />
-                </label>
+                    <input
+                      type="file"
+                      accept="audio/*,.mp3,.m4a,.wav,.ogg,.aac,.opus"
+                      onChange={handleCustomAudioUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  {customAudioName && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveCustomAudio}
+                      aria-label="Eklenen ezan sesini kaldır"
+                      className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-xl border border-[#216651] bg-[#06231B] text-[#B7CFC6] hover:border-[#D4AF37] hover:text-[#FAF8F3]"
+                    >
+                      <X className="h-5 w-5" />
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="pt-2">

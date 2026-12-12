@@ -7,10 +7,17 @@ export function getNotificationStatus(): PhoneNotificationStatus {
   return Notification.permission;
 }
 
+interface ExtendedNotificationOptions extends NotificationOptions {
+  vibrate?: number[];
+  renotify?: boolean;
+  actions?: Array<{ action: string; title: string }>;
+}
+
 export async function sendPhoneNotification(
   title: string,
   body: string,
-  tag = 'ezan-vakti'
+  tag = 'ezan-playing',
+  withStopAction = true
 ): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return false;
@@ -19,14 +26,24 @@ export async function sendPhoneNotification(
     return false;
   }
 
-  const options: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
+  const options: ExtendedNotificationOptions = {
     body,
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
     tag,
-    requireInteraction: true,
+    requireInteraction: withStopAction,
     vibrate: [400, 200, 400, 200, 400],
     renotify: true,
+    ...(withStopAction
+      ? {
+          actions: [
+            {
+              action: 'stop-ezan',
+              title: 'Ezanı Kapat',
+            },
+          ],
+        }
+      : {}),
   };
 
   try {
@@ -38,14 +55,42 @@ export async function sendPhoneNotification(
       }
     }
   } catch {
-    // Fall back to standard Notification constructor
+    // Fall back to standard Notification constructor (without actions)
   }
 
   try {
-    new Notification(title, options);
+    const basicOptions: NotificationOptions = {
+      body,
+      icon: '/pwa-192x192.png',
+      tag,
+      requireInteraction: withStopAction,
+    };
+    const n = new Notification(title, basicOptions);
+    if (withStopAction) {
+      n.onclick = () => {
+        window.dispatchEvent(new CustomEvent('ezan-stop-requested'));
+        n.close();
+      };
+    }
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function closeAdhanNotifications(): Promise<void> {
+  try {
+    if ('serviceWorker' in navigator) {
+      const registration = await navigator.serviceWorker.ready;
+      const list = await registration.getNotifications();
+      for (const n of list) {
+        if (n.tag && n.tag.startsWith('ezan-')) {
+          n.close();
+        }
+      }
+    }
+  } catch {
+    // ignore
   }
 }
 
@@ -58,8 +103,9 @@ export async function requestNotificationPermission(): Promise<PhoneNotification
     if (result === 'granted') {
       await sendPhoneNotification(
         'EZAN VAKTİ Bildirimleri Açık',
-        'Namaz vakitleri geldiğinde telefonunuza bildirim gönderilecektir.',
-        'ezan-vakti-welcome'
+        'Vakit girdiğinde bildirim üzerinden Ezanı Kapat düğmesiyle sesi kapatabilirsiniz.',
+        'ezan-welcome',
+        false
       );
     }
     return result;
